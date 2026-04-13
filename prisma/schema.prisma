@@ -1,0 +1,431 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum Role {
+  user
+  creator
+  admin
+}
+
+enum MediaType {
+  IMAGE
+  VIDEO
+  AUDIO
+}
+
+enum Visibility {
+  PUBLIC
+  FOLLOWERS
+  SUBSCRIBERS
+}
+
+enum TransactionType {
+  TOPUP
+  TIP
+  SUBSCRIPTION
+  MESSAGE
+  CALL
+  CONTENT_UNLOCK
+  CASHOUT
+  GHOST_MODE
+  REFUND
+}
+
+enum TransactionStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PayoutMethod {
+  PAYPAL
+  BANK_TRANSFER
+  CRYPTO
+}
+
+enum PayoutStatus {
+  PENDING
+  APPROVED
+  PROCESSING
+  PAID
+  REJECTED
+}
+
+enum StreamStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+}
+
+enum CallType {
+  AUDIO
+  VIDEO
+}
+
+enum ReportStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
+enum NotificationType {
+  NEW_FOLLOWER
+  NEW_SUBSCRIBER
+  NEW_TIP
+  NEW_COMMENT
+  NEW_LIKE
+  NEW_MESSAGE
+  PAYOUT_SENT
+  SYSTEM
+}
+
+// ─── User ─────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  username      String    @unique
+  displayName   String?
+  passwordHash  String?
+  avatarKey     String?
+  bannerKey     String?
+  bio           String?   @db.Text
+  role          Role      @default(user)
+  isVerified    Boolean   @default(false)
+  isBanned      Boolean   @default(false)
+  lastSeenAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  wallet              Wallet?
+  creatorProfile      CreatorProfile?
+  posts               Post[]
+  sentMessages        Message[]           @relation("SentMessages")
+  conversations       ConversationMember[]
+  notifications       Notification[]      @relation("NotificationRecipient")
+  actorNotifications  Notification[]      @relation("NotificationActor")
+  tips                Tip[]               @relation("TipFromUser")
+  receivedTips        Tip[]               @relation("TipToCreator")
+  subscriptions       Subscription[]      @relation("SubscriberUser")
+  subscribers         Subscription[]      @relation("SubscribedCreator")
+  follows             Follow[]            @relation("FollowerUser")
+  followers           Follow[]            @relation("FollowedUser")
+  transactions        Transaction[]
+  payouts             Payout[]
+  reports             Report[]            @relation("ReportedByUser")
+  reportedUser        Report[]            @relation("ReportedUser")
+  comments            Comment[]
+  postLikes           PostLike[]
+  liveStreams         LiveStream[]
+  liveViewers         LiveViewer[]
+  calls               Call[]              @relation("CallParticipant1")
+  receivedCalls       Call[]              @relation("CallParticipant2")
+
+  @@index([email])
+  @@index([username])
+  @@index([role])
+}
+
+// ─── Wallet ───────────────────────────────────────────────────────────────────
+
+model Wallet {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  balance   Float    @default(0) // BangCoins
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  updatedAt DateTime @updatedAt
+}
+
+// ─── Creator Profile ─────────────────────────────────────────────────────────
+
+model CreatorProfile {
+  userId                String       @id
+  monthlySubPrice       Float        @default(9.99)
+  messagePrice          Float        @default(2)  // BangCoins
+  audioCallPricePerMin  Float        @default(8)  // BangCoins/min
+  videoCallPricePerMin  Float        @default(15) // BangCoins/min
+  isLive                Boolean      @default(false)
+  totalEarningsUsd      Float        @default(0)
+  preferredPayoutMethod PayoutMethod @default(PAYPAL)
+  paypalEmail           String?
+  bankAccountJson       Json?        // encrypted
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─── Post ─────────────────────────────────────────────────────────────────────
+
+model Post {
+  id            String     @id @default(cuid())
+  creatorId     String
+  caption       String?    @db.Text
+  mediaKey      String?    // S3 object key
+  mediaType     MediaType?
+  isPremium     Boolean    @default(false)
+  premiumPrice  Float?     // BangCoins to unlock
+  visibility    Visibility @default(PUBLIC)
+  likesCount    Int        @default(0)
+  commentsCount Int        @default(0)
+  viewsCount    Int        @default(0)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  creator  User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  likes    PostLike[]
+  comments Comment[]
+
+  @@index([creatorId, createdAt(sort: Desc)])
+  @@index([visibility])
+}
+
+model PostLike {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  postId    String
+  userId    String
+  body      String   @db.Text
+  createdAt DateTime @default(now())
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt(sort: Desc)])
+}
+
+// ─── Messaging ───────────────────────────────────────────────────────────────
+
+model Conversation {
+  id            String   @id @default(cuid())
+  lastMessageAt DateTime?
+  createdAt     DateTime @default(now())
+
+  members  ConversationMember[]
+  messages Message[]
+}
+
+model ConversationMember {
+  conversationId String
+  userId         String
+  unreadCount    Int      @default(0)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+}
+
+model Message {
+  id               String    @id @default(cuid())
+  conversationId   String
+  senderId         String
+  body             String?   @db.Text
+  mediaKey         String?
+  type             String    @default("TEXT")
+  bangcoinsCharged Float     @default(0)
+  createdAt        DateTime  @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt(sort: Desc)])
+}
+
+// ─── Follow & Subscribe ───────────────────────────────────────────────────────
+
+model Follow {
+  followerId  String
+  followingId String
+  createdAt   DateTime @default(now())
+
+  follower  User @relation("FollowerUser", fields: [followerId],  references: [id], onDelete: Cascade)
+  following User @relation("FollowedUser", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId])
+  @@index([followingId])
+}
+
+model Subscription {
+  id          String    @id @default(cuid())
+  subscriberId String
+  creatorId    String
+  price        Float
+  expiresAt    DateTime
+  stripeSubId  String?
+
+  subscriber User @relation("SubscriberUser",   fields: [subscriberId], references: [id], onDelete: Cascade)
+  creator    User @relation("SubscribedCreator", fields: [creatorId],   references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([subscriberId, creatorId])
+  @@index([creatorId])
+}
+
+// ─── Tip ─────────────────────────────────────────────────────────────────────
+
+model Tip {
+  id         String   @id @default(cuid())
+  fromUserId String
+  toCreatorId String
+  coins       Float
+  message     String? @db.Text
+  createdAt   DateTime @default(now())
+
+  from User @relation("TipFromUser",    fields: [fromUserId],   references: [id])
+  to   User @relation("TipToCreator",   fields: [toCreatorId],  references: [id])
+}
+
+// ─── Transaction ──────────────────────────────────────────────────────────────
+
+model Transaction {
+  id               String            @id @default(cuid())
+  userId           String
+  type             TransactionType
+  bangcoinsAmount  Float
+  usdAmount        Float
+  platformFeeUsd   Float             @default(0)
+  processingFeeUsd Float             @default(0)
+  netUsd           Float
+  status           TransactionStatus @default(PENDING)
+  paymentMethod    String?
+  note             String?
+  createdAt        DateTime          @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([type, status])
+}
+
+// ─── Payout ───────────────────────────────────────────────────────────────────
+
+model Payout {
+  id                  String       @id @default(cuid())
+  creatorId           String
+  amountRequestedUsd  Float
+  platformTaxUsd      Float
+  processingFeeUsd    Float
+  netPayoutUsd        Float
+  method              PayoutMethod @default(PAYPAL)
+  status              PayoutStatus @default(PENDING)
+  processedAt         DateTime?
+  note                String?
+  createdAt           DateTime     @default(now())
+
+  creator User @relation(fields: [creatorId], references: [id])
+
+  @@index([creatorId, status])
+}
+
+// ─── Live Stream ──────────────────────────────────────────────────────────────
+
+model LiveStream {
+  id            String       @id @default(cuid())
+  creatorId     String
+  title         String
+  thumbnailKey  String?
+  agoraChannelId String      @unique
+  status        StreamStatus @default(SCHEDULED)
+  viewerCount   Int          @default(0)
+  maxViewers    Int          @default(0)
+  startedAt     DateTime?
+  endedAt       DateTime?
+  createdAt     DateTime     @default(now())
+
+  creator  User         @relation(fields: [creatorId], references: [id])
+  viewers  LiveViewer[]
+
+  @@index([creatorId, status])
+}
+
+model LiveViewer {
+  streamId  String
+  userId    String
+  joinedAt  DateTime  @default(now())
+  leftAt    DateTime?
+
+  stream LiveStream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User       @relation(fields: [userId],   references: [id], onDelete: Cascade)
+
+  @@id([streamId, userId])
+}
+
+// ─── Call ─────────────────────────────────────────────────────────────────────
+
+model Call {
+  id             String   @id @default(cuid())
+  participant1Id String
+  participant2Id String
+  type           CallType
+  agoraChannelId String   @unique
+  durationSecs   Int      @default(0)
+  coinsCharged   Float    @default(0)
+  startedAt      DateTime?
+  endedAt        DateTime?
+  createdAt      DateTime @default(now())
+
+  participant1 User @relation("CallParticipant1", fields: [participant1Id], references: [id])
+  participant2 User @relation("CallParticipant2", fields: [participant2Id], references: [id])
+}
+
+// ─── Notification ─────────────────────────────────────────────────────────────
+
+model Notification {
+  id         String           @id @default(cuid())
+  userId     String
+  actorId    String?
+  type       NotificationType
+  body       String?
+  isRead     Boolean          @default(false)
+  createdAt  DateTime         @default(now())
+
+  user  User  @relation("NotificationRecipient", fields: [userId],  references: [id], onDelete: Cascade)
+  actor User? @relation("NotificationActor",     fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isRead, createdAt(sort: Desc)])
+}
+
+// ─── Report ───────────────────────────────────────────────────────────────────
+
+model Report {
+  id           String       @id @default(cuid())
+  reportedById String
+  targetUserId String?
+  targetPostId String?
+  category     String
+  description  String       @db.Text
+  status       ReportStatus @default(OPEN)
+  resolvedBy   String?
+  resolvedAt   DateTime?
+  createdAt    DateTime     @default(now())
+
+  reportedBy User  @relation("ReportedByUser", fields: [reportedById], references: [id])
+  targetUser User? @relation("ReportedUser",   fields: [targetUserId], references: [id])
+
+  @@index([status, createdAt(sort: Desc)])
+}
