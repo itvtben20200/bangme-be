@@ -3,11 +3,8 @@ import * as authService                    from './auth.service'
 
 export async function register(req: Request, res: Response, next: NextFunction) {
   try {
-    const { accessToken, refreshToken, user, refreshCookieOpts, accessCookieOpts } =
-      await authService.registerUser(req.body)
-    res.cookie('bangme_refresh', refreshToken, refreshCookieOpts)
-    res.cookie('bangme_access',  accessToken,  accessCookieOpts)
-    res.status(201).json({ success: true, data: { accessToken, user } })
+    const result = await authService.registerUser(req.body)
+    res.status(201).json({ success: true, data: result })
   } catch (err) { next(err) }
 }
 
@@ -18,7 +15,13 @@ export async function login(req: Request, res: Response, next: NextFunction) {
     res.cookie('bangme_refresh', refreshToken, refreshCookieOpts)
     res.cookie('bangme_access',  accessToken,  accessCookieOpts)
     res.json({ success: true, data: { accessToken, user } })
-  } catch (err) { next(err) }
+  } catch (err: any) {
+    if (err?.devVerifyUrl) {
+      res.status(403).json({ success: false, message: err.message, devVerifyUrl: err.devVerifyUrl })
+      return
+    }
+    next(err)
+  }
 }
 
 export async function logout(_req: Request, res: Response) {
@@ -44,5 +47,37 @@ export async function me(req: Request, res: Response, next: NextFunction) {
   try {
     const user = await authService.getMe(req.user!.sub!)
     res.json({ success: true, data: user })
+  } catch (err) { next(err) }
+}
+
+export async function forgotPassword(req: Request, res: Response, next: NextFunction) {
+  try {
+    await authService.forgotPassword(req.body)
+    // Always return 200 to avoid email enumeration
+    res.json({ success: true, message: 'If that email is registered you will receive a reset link shortly.' })
+  } catch (err) { next(err) }
+}
+
+export async function resetPassword(req: Request, res: Response, next: NextFunction) {
+  try {
+    await authService.resetPassword(req.body)
+    res.json({ success: true, message: 'Password updated. You can now log in.' })
+  } catch (err) { next(err) }
+}
+
+export async function verifyEmail(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { accessToken, refreshToken, user, refreshCookieOpts, accessCookieOpts } =
+      await authService.verifyEmail(req.body.token)
+    res.cookie('bangme_refresh', refreshToken, refreshCookieOpts)
+    res.cookie('bangme_access',  accessToken,  accessCookieOpts)
+    res.json({ success: true, data: { accessToken, user } })
+  } catch (err) { next(err) }
+}
+
+export async function resendVerification(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await authService.resendVerification(req.body.email)
+    res.json({ success: true, message: 'If your email is registered and unverified, a new verification link has been sent.', ...result })
   } catch (err) { next(err) }
 }

@@ -68,12 +68,20 @@ bengme-be/
 
 ### Build Scripts
 ```bash
-npm run dev       # tsx watch src/server.ts  (hot reload)
-npm run build     # tsc && tsc-alias  (compile + rewrite aliases)
-npm start         # node dist/server.js
+npm run dev          # tsx watch src/server.ts  (hot reload)
+npm run build        # tsc && tsc-alias  (compile + rewrite aliases)
+npm start            # node dist/server.js
 npm run db:generate  # prisma generate
-npm run db:migrate   # prisma migrate deploy
+npm run db:migrate   # prisma migrate deploy (production)
+npm run db:migrate:dev  # prisma migrate dev (local — creates migration files)
+npm run db:studio    # prisma studio (GUI at http://localhost:5555)
 ```
+
+### Local PostgreSQL
+- Database: `bangme_db` on `localhost:5432`
+- User: `postgres` / Password: `postgres`
+- Created automatically on first `prisma migrate dev`
+- Redis is **optional locally** — comment out `REDIS_URL` in `.env` to use in-memory Socket.io
 
 ---
 
@@ -82,12 +90,13 @@ npm run db:migrate   # prisma migrate deploy
 All validated by Zod at startup. App refuses to start if any is missing/invalid.
 
 ```env
-DATABASE_URL=postgresql://...
-REDIS_URL=redis://localhost:6379
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/bangme_db
+# REDIS_URL=redis://localhost:6379   ← optional; comment out for local dev
 JWT_ACCESS_SECRET=<min 32 chars>
 JWT_REFRESH_SECRET=<min 32 chars>
-JWT_ACCESS_EXPIRES_IN=15m
+JWT_ACCESS_EXPIRES_IN=1d
 JWT_REFRESH_EXPIRES_IN=7d
+ADMIN_SECRET=<secret used to create admin accounts via /admin/register>
 PORT=4000
 NODE_ENV=development
 CORS_ORIGIN=http://localhost:3000

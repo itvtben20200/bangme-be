@@ -17,7 +17,8 @@ import walletRoutes       from '@/modules/wallet/wallet.routes'
 import notificationRoutes from '@/modules/notifications/notification.routes'
 import liveRoutes         from '@/modules/live/live.routes'
 import adminRoutes        from '@/modules/admin/admin.routes'
-import webhookRoutes      from '@/modules/payments/webhook.routes'
+import webhookRoutes       from '@/modules/payments/webhook.routes'
+import subscriptionRoutes  from '@/modules/payments/subscription.routes'
 
 // ─── Stripe webhook needs raw body — mount BEFORE json() ─────────────────────
 const app: Application = express()
@@ -35,13 +36,15 @@ app.use(cookieParser())
 app.use(pinoHttp())
 
 // ─── Rate limiting ────────────────────────────────────────────────────────────
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max:      200,
-  standardHeaders: true,
-  legacyHeaders:   false,
-})
-app.use('/api', limiter)
+if (env.NODE_ENV === 'production') {
+  const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max:      200,
+    standardHeaders: true,
+    legacyHeaders:   false,
+  })
+  app.use('/api', limiter)
+}
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
 app.use('/api/auth',          authRoutes)
@@ -53,6 +56,7 @@ app.use('/api/wallet',        walletRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/live',          liveRoutes)
 app.use('/api/admin',         adminRoutes)
+app.use('/api/payments',      subscriptionRoutes)
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 app.get('/health', (_req, res) => {

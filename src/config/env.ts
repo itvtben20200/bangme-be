@@ -28,8 +28,8 @@ const envSchema = z.object({
   AGORA_APP_ID:                   z.string(),
   AGORA_APP_CERTIFICATE:          z.string(),
 
-  RESEND_API_KEY:                 z.string(),
-  EMAIL_FROM:                     z.string().email(),
+  RESEND_API_KEY:                 z.string().optional().default(''),
+  EMAIL_FROM:                     z.string().optional().default('no-reply@localhost'),
 
   PLATFORM_TAX_PERCENT:           z.coerce.number().default(25),
   PROCESSING_FEE_PERCENT:         z.coerce.number().default(2.5),

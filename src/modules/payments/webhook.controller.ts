@@ -63,6 +63,92 @@ export async function stripeWebhook(req: Request, res: Response) {
         break
       }
 
+      // ── Subscription checkout completed ──────────────────────────────
+      case 'checkout.session.completed': {
+        const session = event.data.object as Stripe.Checkout.Session
+        if (session.mode !== 'subscription') break
+
+        const { subscriberId, creatorId, priceUsd } = session.metadata ?? {}
+        if (!subscriberId || !creatorId || !priceUsd) break
+
+        const now      = new Date()
+        const expires  = new Date(now)
+        expires.setMonth(expires.getMonth() + 1)
+
+        await prisma.$transaction([
+          prisma.subscription.upsert({
+            where: {
+              subscriberId_creatorId: { subscriberId, creatorId },
+            },
+            create: {
+              subscriberId,
+              creatorId,
+              price:       parseFloat(priceUsd),
+              expiresAt:   expires,
+              stripeSubId: session.subscription as string,
+            },
+            update: {
+              expiresAt:   expires,
+              stripeSubId: session.subscription as string,
+            },
+          }),
+          prisma.transaction.create({
+            data: {
+              userId:           subscriberId,
+              type:             'SUBSCRIPTION',
+              bangcoinsAmount:  0,
+              usdAmount:        parseFloat(priceUsd),
+              platformFeeUsd:   0,
+              processingFeeUsd: 0,
+              netUsd:           parseFloat(priceUsd),
+              status:           'SUCCESS',
+              paymentMethod:    'card',
+              note:             `Stripe sub ${session.subscription}`,
+            },
+          }),
+          prisma.notification.create({
+            data: {
+              userId:  creatorId,
+              actorId: subscriberId,
+              type:    'NEW_SUBSCRIBER',
+            },
+          }),
+        ])
+        logger.info({ subscriberId, creatorId }, 'Subscription activated')
+        break
+      }
+
+      // ── Subscription renewed (invoice paid) ──────────────────────────
+      case 'invoice.payment_succeeded': {
+        const invoice = event.data.object as Stripe.Invoice
+        if (invoice.billing_reason !== 'subscription_cycle') break
+
+        const sub = await stripe.subscriptions.retrieve(invoice.subscription as string)
+        const md  = sub.metadata
+        if (!md.subscriberId || !md.creatorId) break
+
+        const expires = new Date()
+        expires.setMonth(expires.getMonth() + 1)
+
+        await prisma.subscription.updateMany({
+          where:  { stripeSubId: sub.id },
+          data:   { expiresAt: expires },
+        })
+        logger.info({ subId: sub.id }, 'Subscription renewed')
+        break
+      }
+
+      // ── Subscription cancelled ────────────────────────────────────────
+      case 'customer.subscription.deleted': {
+        const sub = event.data.object as Stripe.Subscription
+        await prisma.subscription.updateMany({
+          where: { stripeSubId: sub.id },
+          data:  { expiresAt: new Date() },
+        })
+        logger.info({ subId: sub.id }, 'Subscription cancelled')
+        break
+      }
+
       default:
         logger.debug({ type: event.type }, 'Unhandled Stripe event')
     }

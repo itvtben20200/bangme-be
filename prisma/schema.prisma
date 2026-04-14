@@ -134,10 +134,40 @@ model User {
   liveViewers         LiveViewer[]
   calls               Call[]              @relation("CallParticipant1")
   receivedCalls       Call[]              @relation("CallParticipant2")
+  passwordResetTokens       PasswordResetToken[]
+  emailVerificationTokens   EmailVerificationToken[]
 
   @@index([email])
   @@index([username])
   @@index([role])
+}
+
+// ─── Password Reset ───────────────────────────────────────────────────────────
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ─── Email Verification ───────────────────────────────────────────────────────
+
+model EmailVerificationToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // ─── Wallet ───────────────────────────────────────────────────────────────────
@@ -350,6 +380,7 @@ model LiveStream {
   title         String
   thumbnailKey  String?
   agoraChannelId String      @unique
+  visibility    Visibility   @default(PUBLIC)
   status        StreamStatus @default(SCHEDULED)
   viewerCount   Int          @default(0)
   maxViewers    Int          @default(0)
