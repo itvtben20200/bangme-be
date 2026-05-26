@@ -19,11 +19,12 @@ const envSchema = z.object({
   STRIPE_WEBHOOK_SECRET:          z.string().startsWith('whsec_'),
   STRIPE_CONNECT_WEBHOOK_SECRET:  z.string().startsWith('whsec_'),
 
-  AWS_REGION:                     z.string(),
-  AWS_ACCESS_KEY_ID:              z.string(),
-  AWS_SECRET_ACCESS_KEY:          z.string(),
-  AWS_S3_BUCKET:                  z.string(),
-  AWS_CLOUDFRONT_DOMAIN:          z.string(),
+  AWS_REGION:                     z.string().optional().default('us-east-1'),
+  AWS_ACCESS_KEY_ID:              z.string().optional().default(''),
+  AWS_SECRET_ACCESS_KEY:          z.string().optional().default(''),
+  AWS_S3_BUCKET:                  z.string().optional().default(''),
+  AWS_CLOUDFRONT_DOMAIN:          z.string().optional().default(''),
+  USE_LOCAL_UPLOAD:               z.string().optional().default('false'),
 
   AGORA_APP_ID:                   z.string(),
   AGORA_APP_CERTIFICATE:          z.string(),

@@ -5,6 +5,7 @@ import cookieParser      from 'cookie-parser'
 import { pinoHttp }      from 'pino-http'
 import { rateLimit }     from 'express-rate-limit'
 import { env }           from '@/config/env'
+import path from 'path'
 import { errorHandler }  from '@/middleware/errorHandler'
 
 // ─── Route modules ───────────────────────────────────────────────────────────
@@ -23,12 +24,28 @@ import subscriptionRoutes  from '@/modules/payments/subscription.routes'
 // ─── Stripe webhook needs raw body — mount BEFORE json() ─────────────────────
 const app: Application = express()
 
+console.log('CORS_ORIGIN:', env.CORS_ORIGIN)
+
+
+// Serve local uploads in development
+if (env.NODE_ENV !== 'production' || env.USE_LOCAL_UPLOAD === 'true') {
+  const uploadsPath = path.resolve(__dirname, '../uploads');
+  app.use('/uploads', express.static(uploadsPath));
+}
 app.use('/api/webhooks', webhookRoutes)
 
 // ─── Global middleware ───────────────────────────────────────────────────────
 app.use(helmet())
 app.use(cors({
-  origin:      env.CORS_ORIGIN,
+  origin: (origin, callback) => {
+    const allowedOrigins = env.CORS_ORIGIN.split(',').map(o => o.trim());
+    console.log('CORS check:', { incomingOrigin: origin, allowedOrigins });
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  },
   credentials: true,
 }))
 app.use(express.json({ limit: '10mb' }))

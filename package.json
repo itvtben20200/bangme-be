@@ -11,7 +11,7 @@
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "tsx prisma/seed.ts",
-    "db:studio": "prisma studio",
+    "db:studio": "prisma studio --port 5557",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint src --ext .ts",
