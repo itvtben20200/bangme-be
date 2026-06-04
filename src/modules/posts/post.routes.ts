@@ -60,6 +60,22 @@ router.get('/', async (req, res, next) => {
 
     // If profileUserId is provided, get that user's posts
     if (profileUserId) {
+      // Determine whether the viewer has access to this creator's gated content
+      const isOwnProfile = userId === profileUserId
+      const [subscription, follow] = isOwnProfile
+        ? [true, true]
+        : await Promise.all([
+            prisma.subscription.findFirst({
+              where: { subscriberId: userId, creatorId: profileUserId, expiresAt: { gt: now } },
+            }),
+            prisma.follow.findFirst({
+              where: { followerId: userId, followingId: profileUserId },
+            }),
+          ])
+
+      const isSubscribed = isOwnProfile || !!subscription
+      const isFollowing  = isSubscribed  || !!follow
+
       const posts = await prisma.post.findMany({
         where: { creatorId: profileUserId },
         include: {
@@ -81,15 +97,23 @@ router.get('/', async (req, res, next) => {
         skip:    (page - 1) * perPage,
         take:    perPage,
       })
-      
-      const postsWithLikeStatus = posts.map(post => ({
-        ...post,
-        isLiked: post.likes.length > 0,
-        likesCount: post._count.likes,
-        commentsCount: post._count.comments,
-      }))
-      
-      return res.json({ success: true, data: postsWithLikeStatus })
+
+      const postsWithStatus = posts.map(post => {
+        const isLocked =
+          (post.visibility === 'SUBSCRIBERS' && !isSubscribed) ||
+          (post.visibility === 'FOLLOWERS'   && !isFollowing)
+        return {
+          ...post,
+          isLiked:       post.likes.length > 0,
+          likesCount:    post._count.likes,
+          commentsCount: post._count.comments,
+          isLocked,
+          // Strip real media key so the URL is never exposed to unauthorised viewers
+          mediaKey: isLocked ? null : post.mediaKey,
+        }
+      })
+
+      return res.json({ success: true, data: postsWithStatus, isSubscribed, isFollowing })
     }
 
     // Resolve which creators this user follows / subscribes to
@@ -102,12 +126,18 @@ router.get('/', async (req, res, next) => {
       }).then(rows => rows.map(r => r.creatorId)),
     ])
 
+    // Followed-only IDs: show subscriber-only posts as locked teasers
+    const subscribedSet  = new Set(subscribedIds)
+    const followedOnlyIds = followedIds.filter(id => !subscribedSet.has(id))
+
     const posts = await prisma.post.findMany({
       where: {
         OR: [
           { visibility: 'PUBLIC' },
-          { visibility: 'FOLLOWERS',   creatorId: { in: followedIds } },
+          { visibility: 'FOLLOWERS',   creatorId: { in: [...followedIds, ...subscribedIds] } },
           { visibility: 'SUBSCRIBERS', creatorId: { in: subscribedIds } },
+          // Show subscriber-only posts to followers as locked teasers
+          { visibility: 'SUBSCRIBERS', creatorId: { in: followedOnlyIds } },
         ],
       },
       include: {
@@ -129,14 +159,19 @@ router.get('/', async (req, res, next) => {
       skip:    (page - 1) * perPage,
       take:    perPage,
     })
-    
-    const postsWithLikeStatus = posts.map(post => ({
-      ...post,
-      isLiked: post.likes.length > 0,
-      likesCount: post._count.likes,
-      commentsCount: post._count.comments,
-    }))
-    
+
+    const postsWithLikeStatus = posts.map(post => {
+      const isLocked = post.visibility === 'SUBSCRIBERS' && !subscribedSet.has(post.creatorId)
+      return {
+        ...post,
+        isLiked:       post.likes.length > 0,
+        likesCount:    post._count.likes,
+        commentsCount: post._count.comments,
+        isLocked,
+        mediaKey: isLocked ? null : post.mediaKey,
+      }
+    })
+
     res.json({ success: true, data: postsWithLikeStatus })
   } catch (err) { next(err) }
 })
