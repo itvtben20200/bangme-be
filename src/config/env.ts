@@ -26,8 +26,8 @@ const envSchema = z.object({
   AWS_CLOUDFRONT_DOMAIN:          z.string().optional().default(''),
   USE_LOCAL_UPLOAD:               z.string().optional().default('false'),
 
-  AGORA_APP_ID:                   z.string(),
-  AGORA_APP_CERTIFICATE:          z.string(),
+  AGORA_APP_ID:                   z.string().default(''),
+  AGORA_APP_CERTIFICATE:          z.string().optional().default(''),
 
   RESEND_API_KEY:                 z.string().optional().default(''),
   EMAIL_FROM:                     z.string().optional().default('no-reply@localhost'),

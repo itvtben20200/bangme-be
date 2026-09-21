@@ -5,8 +5,18 @@ export const registerSchema = z.object({
   email:       z.string().email(),
   password:    z.string().min(8).max(72),
   displayName: z.string().min(1).max(50).optional(),
-  role:        z.enum(['user', 'creator']).default('user'),
+  role:        z.enum(['user']).default('user'),
   adminSecret: z.string().optional(),
+  dateOfBirth: z.string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date format must be YYYY-MM-DD')
+    .refine(val => {
+      const dob = new Date(val)
+      if (isNaN(dob.getTime())) return false
+      const today = new Date()
+      const age = today.getFullYear() - dob.getFullYear()
+        - (today < new Date(today.getFullYear(), dob.getMonth(), dob.getDate()) ? 1 : 0)
+      return age >= 18
+    }, 'You must be at least 18 years old to register'),
 })
 
 export const loginSchema = z.object({

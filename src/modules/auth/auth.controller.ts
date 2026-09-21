@@ -25,8 +25,10 @@ export async function login(req: Request, res: Response, next: NextFunction) {
 }
 
 export async function logout(_req: Request, res: Response) {
-  res.clearCookie('bangme_refresh', { path: '/' })
-  res.clearCookie('bangme_access',  { path: '/' })
+  const IS_PROD = process.env.NODE_ENV === 'production'
+  const clearOpts = { path: '/', secure: IS_PROD, sameSite: (IS_PROD ? 'none' : 'strict') as 'none' | 'strict' }
+  res.clearCookie('bangme_refresh', clearOpts)
+  res.clearCookie('bangme_access',  clearOpts)
   res.json({ success: true })
 }
 

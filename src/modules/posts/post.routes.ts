@@ -98,18 +98,28 @@ router.get('/', async (req, res, next) => {
         take:    perPage,
       })
 
+      // Fetch which premium posts the viewer has already purchased
+      const unlockedIds = isOwnProfile ? new Set<string>() : new Set(
+        (await prisma.postUnlock.findMany({
+          where: { userId, postId: { in: posts.map(p => p.id) } },
+          select: { postId: true },
+        })).map(u => u.postId)
+      )
+
       const postsWithStatus = posts.map(post => {
-        const isLocked =
+        const visibilityLocked =
           (post.visibility === 'SUBSCRIBERS' && !isSubscribed) ||
           (post.visibility === 'FOLLOWERS'   && !isFollowing)
+        const premiumLocked = !isOwnProfile && post.isPremium && !unlockedIds.has(post.id)
+        const isLocked = visibilityLocked || premiumLocked
         return {
           ...post,
           isLiked:       post.likes.length > 0,
           likesCount:    post._count.likes,
           commentsCount: post._count.comments,
           isLocked,
-          // Strip real media key so the URL is never exposed to unauthorised viewers
-          mediaKey: isLocked ? null : post.mediaKey,
+          mediaKey:    isLocked ? null : post.mediaKey,
+          previewKey:  isLocked ? post.mediaKey : null,
         }
       })
 
@@ -160,15 +170,27 @@ router.get('/', async (req, res, next) => {
       take:    perPage,
     })
 
+    // Fetch which premium posts the viewer has already purchased
+    const unlockedIds = new Set(
+      (await prisma.postUnlock.findMany({
+        where: { userId, postId: { in: posts.map(p => p.id) } },
+        select: { postId: true },
+      })).map(u => u.postId)
+    )
+
     const postsWithLikeStatus = posts.map(post => {
-      const isLocked = post.visibility === 'SUBSCRIBERS' && !subscribedSet.has(post.creatorId)
+      const isOwnPost = post.creatorId === userId
+      const visibilityLocked = post.visibility === 'SUBSCRIBERS' && !subscribedSet.has(post.creatorId)
+      const premiumLocked = !isOwnPost && post.isPremium && !unlockedIds.has(post.id)
+      const isLocked = visibilityLocked || premiumLocked
       return {
         ...post,
         isLiked:       post.likes.length > 0,
         likesCount:    post._count.likes,
         commentsCount: post._count.comments,
         isLocked,
-        mediaKey: isLocked ? null : post.mediaKey,
+        mediaKey:   isLocked ? null : post.mediaKey,
+        previewKey: isLocked ? post.mediaKey : null,
       }
     })
 
@@ -265,6 +287,7 @@ router.post('/:id/like', async (req, res, next) => {
             actorId: userId,
             type:    'NEW_LIKE',
             body:    'liked your post.',
+            refId:   postId,
           },
           include: { actor: { select: { username: true, avatarKey: true } } },
         })
@@ -380,54 +403,175 @@ router.get('/:id/likes', async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
-// GET /api/posts/:id/comments — get comments for a post
+// GET /api/posts/:id/comments — get top-level comments with nested replies
 router.get('/:id/comments', async (req, res, next) => {
   try {
+    const userId = req.user!.sub!
+    const userSelect = { select: { username: true, displayName: true, avatarKey: true, isVerified: true } }
     const comments = await prisma.comment.findMany({
-      where: { postId: req.params.id },
+      where: { postId: req.params.id, parentId: null },
       include: {
-        user: {
-          select: {
-            username: true, displayName: true, avatarKey: true, isVerified: true,
+        user: userSelect,
+        likes: { where: { userId }, select: { userId: true } },
+        replies: {
+          include: {
+            user: userSelect,
+            likes: { where: { userId }, select: { userId: true } },
           },
+          orderBy: { createdAt: 'asc' },
         },
       },
       orderBy: { createdAt: 'desc' },
     })
-    res.json({ success: true, data: comments })
+
+    const shaped = comments.map(c => ({
+      ...c,
+      isLiked: c.likes.length > 0,
+      likes: undefined,
+      replies: c.replies.map(r => ({ ...r, isLiked: r.likes.length > 0, likes: undefined })),
+    }))
+
+    res.json({ success: true, data: shaped })
   } catch (err) { next(err) }
 })
 
-// POST /api/posts/:id/comments — add a comment
+// POST /api/posts/:id/comments — add a comment (or reply when parentId is provided)
 router.post('/:id/comments', async (req, res, next) => {
   try {
-    const { body } = req.body
+    const { body, parentId } = req.body
     if (!body || body.trim().length === 0) {
       return res.status(400).json({ success: false, error: 'Comment body is required' })
     }
-    
+
+    // Validate parentId belongs to the same post
+    if (parentId) {
+      const parent = await prisma.comment.findFirst({ where: { id: parentId, postId: req.params.id, parentId: null } })
+      if (!parent) return res.status(400).json({ success: false, error: 'Invalid parent comment' })
+    }
+
+    const userSelect = { select: { username: true, displayName: true, avatarKey: true, isVerified: true } }
     const comment = await prisma.comment.create({
       data: {
         postId: req.params.id,
         userId: req.user!.sub!,
         body: body.trim(),
+        ...(parentId ? { parentId } : {}),
       },
       include: {
-        user: {
-          select: {
-            username: true, displayName: true, avatarKey: true, isVerified: true,
-          },
-        },
+        user: userSelect,
+        replies: { include: { user: userSelect }, orderBy: { createdAt: 'asc' } },
       },
     })
     
-    // Update comments count
-    await prisma.post.update({
-      where: { id: req.params.id },
-      data: { commentsCount: { increment: 1 } },
-    })
-    
+    // Only increment the top-level comment count (not replies)
+    if (!parentId) {
+      await prisma.post.update({
+        where: { id: req.params.id },
+        data: { commentsCount: { increment: 1 } },
+      })
+    }
+
+    // Notify post owner (skip self-comments)
+    const parentPost = await prisma.post.findUnique({ where: { id: req.params.id }, select: { creatorId: true } })
+    if (parentPost && parentPost.creatorId !== req.user!.sub!) {
+      const commentNotification = await prisma.notification.create({
+        data: {
+          userId:  parentPost.creatorId,
+          actorId: req.user!.sub!,
+          type:    'NEW_COMMENT',
+          body:    parentId ? 'replied to a comment on your post.' : 'commented on your post.',
+          refId:   req.params.id,
+        },
+        include: { actor: { select: { username: true, avatarKey: true } } },
+      })
+      const io = getIo()
+      if (io) {
+        io.to(`user:${parentPost.creatorId}`).emit('notification:new', commentNotification)
+      }
+    }
+
     res.status(201).json({ success: true, data: comment })
+  } catch (err) { next(err) }
+})
+
+// POST /api/posts/:postId/comments/:commentId/like — like a comment
+router.post('/:postId/comments/:commentId/like', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const { commentId } = req.params
+
+    const existing = await prisma.commentLike.findUnique({
+      where: { commentId_userId: { commentId, userId } },
+    })
+
+    if (!existing) {
+      await prisma.$transaction([
+        prisma.commentLike.create({ data: { commentId, userId } }),
+        prisma.comment.update({ where: { id: commentId }, data: { likesCount: { increment: 1 } } }),
+      ])
+    }
+
+    const updated = await prisma.comment.findUnique({ where: { id: commentId }, select: { likesCount: true } })
+    res.json({ success: true, data: { isLiked: true, likesCount: updated!.likesCount } })
+  } catch (err) { next(err) }
+})
+
+// DELETE /api/posts/:postId/comments/:commentId/like — unlike a comment
+router.delete('/:postId/comments/:commentId/like', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const { commentId } = req.params
+
+    const deleted = await prisma.commentLike.deleteMany({ where: { commentId, userId } })
+
+    if (deleted.count > 0) {
+      await prisma.comment.update({ where: { id: commentId }, data: { likesCount: { decrement: 1 } } })
+    }
+
+    const updated = await prisma.comment.findUnique({ where: { id: commentId }, select: { likesCount: true } })
+    res.json({ success: true, data: { isLiked: false, likesCount: Math.max(0, updated!.likesCount) } })
+  } catch (err) { next(err) }
+})
+
+// PATCH /api/posts/:id — update own post (caption, visibility, image)
+router.patch('/:id', upload.single('media'), async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const post = await prisma.post.findFirst({ where: { id: req.params.id, creatorId: userId } })
+    if (!post) return res.status(404).json({ success: false, message: 'Post not found' })
+
+    const { caption, visibility, isPremium, premiumPrice, mediaKey: existingMediaKey } = req.body
+
+    let mediaKey = post.mediaKey
+    let mediaType = post.mediaType
+
+    // If a new media file was uploaded, replace it
+    if (req.file) {
+      const folder = req.file.mimetype.startsWith('image/') ? 'posts/images' : 'posts/videos'
+      mediaKey = await uploadToS3(req.file.buffer, req.file.mimetype, folder, userId)
+      mediaType = req.file.mimetype.startsWith('image/') ? 'IMAGE' : 'VIDEO'
+    } else if (existingMediaKey === '' || existingMediaKey === null) {
+      // Caller explicitly cleared the media
+      mediaKey = null
+      mediaType = null
+    }
+
+    const updated = await prisma.post.update({
+      where: { id: req.params.id },
+      data: {
+        ...(caption !== undefined && { caption: caption || null }),
+        ...(visibility !== undefined && { visibility }),
+        ...(isPremium !== undefined && { isPremium: isPremium === 'true' || isPremium === true }),
+        ...(premiumPrice !== undefined && { premiumPrice: premiumPrice ? parseFloat(premiumPrice) : null }),
+        mediaKey,
+        mediaType,
+      },
+      include: {
+        creator: { select: { username: true, displayName: true, avatarKey: true, isVerified: true } },
+      },
+    })
+
+    res.json({ success: true, data: updated })
   } catch (err) { next(err) }
 })
 
@@ -437,6 +581,95 @@ router.delete('/:id', async (req, res, next) => {
     await prisma.post.deleteMany({ where: { id: req.params.id, creatorId: req.user!.sub! } })
     res.json({ success: true })
   } catch (err) { next(err) }
+})
+
+// POST /api/posts/:id/unlock — pay BangCoins to unlock a single premium post
+router.post('/:id/unlock', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const postId = req.params.id
+
+    const post = await prisma.post.findUniqueOrThrow({
+      where:  { id: postId },
+      select: { isPremium: true, premiumPrice: true, creatorId: true, mediaKey: true },
+    })
+
+    if (!post.isPremium || !post.premiumPrice) {
+      res.status(400).json({ success: false, message: 'This post is not a paid post' })
+      return
+    }
+    if (post.creatorId === userId) {
+      res.status(400).json({ success: false, message: 'You cannot unlock your own post' })
+      return
+    }
+
+    // Already unlocked?
+    const existing = await prisma.postUnlock.findUnique({
+      where: { userId_postId: { userId, postId } },
+    })
+    if (existing) {
+      res.json({ success: true, alreadyUnlocked: true, mediaKey: post.mediaKey })
+      return
+    }
+
+    const price = post.premiumPrice
+    const creatorShare = price * 0.8
+
+    await prisma.$transaction(async (tx) => {
+      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } })
+      if (wallet.balance < price) throw new Error('INSUFFICIENT_BALANCE')
+
+      await tx.wallet.update({ where: { userId },          data: { balance: { decrement: price } } })
+      await tx.wallet.update({ where: { userId: post.creatorId }, data: { balance: { increment: creatorShare } } })
+
+      await tx.postUnlock.create({ data: { userId, postId } })
+
+      await tx.transaction.create({
+        data: {
+          userId, type: 'CONTENT_UNLOCK',
+          bangcoinsAmount: -price, usdAmount: 0,
+          platformFeeUsd: 0, processingFeeUsd: 0, netUsd: 0,
+          status: 'SUCCESS',
+          note: `Unlocked post ${postId}`,
+        },
+      })
+      await tx.transaction.create({
+        data: {
+          userId: post.creatorId, type: 'CONTENT_UNLOCK',
+          bangcoinsAmount: creatorShare, usdAmount: 0,
+          platformFeeUsd: 0, processingFeeUsd: 0, netUsd: 0,
+          status: 'SUCCESS',
+          note: `Content unlock revenue for post ${postId}`,
+        },
+      })
+    })
+
+    // Notify creator of the purchase (outside tx so socket emit is safe)
+    const creatorWallet = await prisma.wallet.findUnique({ where: { userId: post.creatorId }, select: { balance: true } })
+    const newBalance    = creatorWallet?.balance ?? 0
+
+    const unlockNotification = await prisma.notification.create({
+      data: {
+        userId:  post.creatorId,
+        actorId: userId,
+        type:    'CONTENT_UNLOCK',
+        body:    `paid to view your post (+${creatorShare} BangCoins). Your new balance is ${newBalance} BangCoins 🪙`,
+        refId:   postId,
+      },
+      include: { actor: { select: { username: true, avatarKey: true } } },
+    })
+    try {
+      getIo()?.to(`user:${post.creatorId}`).emit('notification:new', unlockNotification)
+    } catch { /* socket not ready */ }
+
+    res.json({ success: true, mediaKey: post.mediaKey })
+  } catch (err: any) {
+    if (err?.message === 'INSUFFICIENT_BALANCE') {
+      res.status(402).json({ success: false, message: 'Insufficient BangCoins balance' })
+      return
+    }
+    next(err)
+  }
 })
 
 export default router

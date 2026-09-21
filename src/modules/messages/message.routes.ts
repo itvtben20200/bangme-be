@@ -17,7 +17,10 @@ router.get('/conversations', async (req, res, next) => {
           include: {
             messages: { orderBy: { createdAt: 'desc' }, take: 1 },
             members:  { 
-              include: { user: { select: { id: true, username: true, displayName: true, avatarKey: true } } },
+              include: { user: { select: {
+                id: true, username: true, displayName: true, avatarKey: true, role: true,
+                creatorProfile: { select: { messagePrice: true, audioCallPricePerMin: true, videoCallPricePerMin: true } },
+              } } },
               where: { userId: { not: userId } }
             },
           },
@@ -30,9 +33,15 @@ router.get('/conversations', async (req, res, next) => {
     const conversations = members.map(m => {
       const otherMember = m.conversation.members[0]
       const lastMsg = m.conversation.messages[0]
+      const cp = otherMember?.user?.creatorProfile
       return {
         id: m.conversation.id,
         participant: otherMember?.user,
+        creatorPricing: cp ? {
+          messagePrice:         cp.messagePrice,
+          audioCallPricePerMin: cp.audioCallPricePerMin,
+          videoCallPricePerMin: cp.videoCallPricePerMin,
+        } : null,
         lastMessage: lastMsg?.body || null,
         lastMessageAt: m.conversation.lastMessageAt,
         unreadCount: m.unreadCount,
@@ -96,55 +105,48 @@ router.post('/:conversationId', async (req, res, next) => {
     const isCreator = otherMember.user.role === 'creator' && otherMember.user.creatorProfile !== null
     const chargeAmount = isCreator ? messagePrice : 0
 
-    // If charging, verify sender has enough balance
-    if (chargeAmount > 0) {
-      const senderWallet = await prisma.wallet.findUnique({ where: { userId } })
-      if (!senderWallet || senderWallet.balance < chargeAmount) {
-        return res.status(402).json({ 
-          success: false, 
-          message: 'Insufficient BangCoins balance',
-          required: chargeAmount,
-          current: senderWallet?.balance || 0,
-        })
-      }
-    }
-
     // Create message and handle payment in transaction
     const result = await prisma.$transaction(async (tx) => {
-      // Create message
-      const message = await tx.message.create({
-        data: {
-          conversationId,
-          senderId: userId,
-          body,
-          mediaKey,
-          type,
-          bangcoinsCharged: chargeAmount,
-        },
-      })
+      let senderBalance: number | null = null
+      let recipientBalance: number | null = null
 
       // If charging, process payment
       if (chargeAmount > 0) {
         // Deduct from sender
-        await tx.wallet.update({
-          where: { userId },
+        const senderWalletUpdate = await tx.wallet.updateMany({
+          where: { userId, balance: { gte: chargeAmount } },
           data: { balance: { decrement: chargeAmount } },
         })
+
+        if (senderWalletUpdate.count === 0) {
+          const senderWallet = await tx.wallet.findUnique({ where: { userId } })
+          return {
+            message: null,
+            senderBalance: senderWallet?.balance ?? 0,
+            recipientBalance: null,
+            insufficientBalance: true,
+          }
+        }
+
+        const senderWallet = await tx.wallet.findUniqueOrThrow({ where: { userId } })
+        senderBalance = senderWallet.balance
 
         // Add to creator (80% after 20% platform fee)
         const platformFee = chargeAmount * 0.20
         const creatorEarnings = chargeAmount - platformFee
         
-        await tx.wallet.upsert({
+        const recipientWallet = await tx.wallet.upsert({
           where: { userId: recipientId },
           create: { userId: recipientId, balance: creatorEarnings },
           update: { balance: { increment: creatorEarnings } },
         })
+        recipientBalance = recipientWallet.balance
 
         // Record transaction for sender (debit)
         await tx.transaction.create({
           data: {
             userId,
+            relatedUserId:   recipientId,
             type: 'MESSAGE',
             bangcoinsAmount: chargeAmount,
             usdAmount: chargeAmount, // 1 BangCoin = 1 USD
@@ -160,6 +162,7 @@ router.post('/:conversationId', async (req, res, next) => {
         await tx.transaction.create({
           data: {
             userId: recipientId,
+            relatedUserId:   userId,
             type: 'MESSAGE',
             bangcoinsAmount: creatorEarnings,
             usdAmount: creatorEarnings,
@@ -178,6 +181,18 @@ router.post('/:conversationId', async (req, res, next) => {
         })
       }
 
+      // Create message after any required payment succeeds
+      const message = await tx.message.create({
+        data: {
+          conversationId,
+          senderId: userId,
+          body,
+          mediaKey,
+          type,
+          bangcoinsCharged: chargeAmount,
+        },
+      })
+
       // Update conversation timestamp and increment unread for other members
       await tx.conversation.update({
         where: { id: conversationId },
@@ -189,19 +204,34 @@ router.post('/:conversationId', async (req, res, next) => {
         data: { unreadCount: { increment: 1 } },
       })
 
-      return message
+      return { message, senderBalance, recipientBalance, insufficientBalance: false }
     })
+
+    if (result.insufficientBalance || !result.message) {
+      return res.status(402).json({
+        success: false,
+        message: 'Insufficient BangCoins balance',
+        required: chargeAmount,
+        current: result.senderBalance || 0,
+      })
+    }
 
     // Broadcast via socket
     const io = getIo()
     if (io) {
       io.to(`conv:${conversationId}`).emit('chat:message', {
-        ...result,
+        ...result.message,
         conversationId,
       })
+      if (result.senderBalance !== null) {
+        io.to(`user:${userId}`).emit('wallet:balance', { balance: result.senderBalance })
+      }
+      if (result.recipientBalance !== null) {
+        io.to(`user:${recipientId}`).emit('wallet:balance', { balance: result.recipientBalance })
+      }
     }
 
-    res.status(201).json({ success: true, data: result })
+    res.status(201).json({ success: true, data: result.message, walletBalance: result.senderBalance })
   } catch (err) { next(err) }
 })
 

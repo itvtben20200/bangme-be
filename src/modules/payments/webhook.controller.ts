@@ -111,6 +111,7 @@ export async function stripeWebhook(req: Request, res: Response) {
               userId:  creatorId,
               actorId: subscriberId,
               type:    'NEW_SUBSCRIBER',
+              refId:   subscriberId,
             },
           }),
         ])

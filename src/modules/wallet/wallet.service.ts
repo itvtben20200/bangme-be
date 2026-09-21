@@ -112,8 +112,145 @@ export async function getTransactions(userId: string, page = 1, perPage = 20) {
       orderBy: { createdAt: 'desc' },
       skip,
       take:    perPage,
+      include: {
+        relatedUser: {
+          select: { id: true, username: true, displayName: true, avatarKey: true },
+        },
+      },
     }),
     prisma.transaction.count({ where: { userId } }),
   ])
   return { items, meta: { page, perPage, total } }
+}
+
+// ─── Creator earnings: income broken down by payer ────────────────────────────
+export async function getCreatorEarnings(creatorId: string, page = 1, perPage = 20) {
+  const skip = (page - 1) * perPage
+
+  const incomeTypes: ('SUBSCRIPTION' | 'MESSAGE' | 'CALL' | 'TIP' | 'CONTENT_UNLOCK')[] = [
+    'SUBSCRIPTION', 'MESSAGE', 'CALL', 'TIP', 'CONTENT_UNLOCK',
+  ]
+
+  const [items, total] = await Promise.all([
+    prisma.transaction.findMany({
+      where:   { userId: creatorId, type: { in: incomeTypes }, status: 'SUCCESS' },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take:    perPage,
+      include: {
+        relatedUser: {
+          select: { id: true, username: true, displayName: true, avatarKey: true },
+        },
+      },
+    }),
+    prisma.transaction.count({
+      where: { userId: creatorId, type: { in: incomeTypes }, status: 'SUCCESS' },
+    }),
+  ])
+
+  // Summary totals per payer
+  const summaryRaw = await prisma.transaction.groupBy({
+    by:      ['relatedUserId', 'type'],
+    where:   { userId: creatorId, type: { in: incomeTypes }, status: 'SUCCESS', relatedUserId: { not: null } },
+    _sum:    { bangcoinsAmount: true },
+    orderBy: { _sum: { bangcoinsAmount: 'desc' } },
+  })
+
+  // Collect unique relatedUserIds for name lookup
+  const relatedIds = [...new Set(summaryRaw.map(r => r.relatedUserId).filter(Boolean))] as string[]
+  const relatedUsers = await prisma.user.findMany({
+    where:  { id: { in: relatedIds } },
+    select: { id: true, username: true, displayName: true, avatarKey: true },
+  })
+  type RelatedUser = typeof relatedUsers[number]
+  const userMap = Object.fromEntries(relatedUsers.map(u => [u.id, u]))
+
+  // Build per-payer summary { user, message, subscription, call, tip, total }
+  const payerMap: Record<string, { user: RelatedUser; message: number; subscription: number; call: number; tip: number; contentUnlock: number; total: number }> = {}
+  for (const row of summaryRaw) {
+    if (!row.relatedUserId) continue
+    const uid = row.relatedUserId
+    const user = userMap[uid]
+    if (!user) continue
+    let payer = payerMap[uid]
+    if (!payer) {
+      payer = { user, message: 0, subscription: 0, call: 0, tip: 0, contentUnlock: 0, total: 0 }
+      payerMap[uid] = payer
+    }
+    const coins = row._sum.bangcoinsAmount ?? 0
+    if (row.type === 'MESSAGE')       payer.message       += coins
+    if (row.type === 'SUBSCRIPTION')  payer.subscription  += coins
+    if (row.type === 'CALL')          payer.call           += coins
+    if (row.type === 'TIP')           payer.tip            += coins
+    if (row.type === 'CONTENT_UNLOCK') payer.contentUnlock += coins
+    payer.total += coins
+  }
+  const payerSummary = Object.values(payerMap).sort((a, b) => b.total - a.total)
+
+  return { items, meta: { page, perPage, total }, payerSummary }
+}
+
+// ─── Subscriber spending: costs broken down by creator ────────────────────────
+export async function getSubscriberSpending(subscriberId: string, page = 1, perPage = 20) {
+  const skip = (page - 1) * perPage
+
+  const spendTypes: ('SUBSCRIPTION' | 'MESSAGE' | 'CALL' | 'TIP' | 'CONTENT_UNLOCK')[] = [
+    'SUBSCRIPTION', 'MESSAGE', 'CALL', 'TIP', 'CONTENT_UNLOCK',
+  ]
+
+  const [items, total] = await Promise.all([
+    prisma.transaction.findMany({
+      where:   { userId: subscriberId, type: { in: spendTypes }, status: 'SUCCESS' },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take:    perPage,
+      include: {
+        relatedUser: {
+          select: { id: true, username: true, displayName: true, avatarKey: true },
+        },
+      },
+    }),
+    prisma.transaction.count({
+      where: { userId: subscriberId, type: { in: spendTypes }, status: 'SUCCESS' },
+    }),
+  ])
+
+  // Summary totals per creator
+  const summaryRaw = await prisma.transaction.groupBy({
+    by:      ['relatedUserId', 'type'],
+    where:   { userId: subscriberId, type: { in: spendTypes }, status: 'SUCCESS', relatedUserId: { not: null } },
+    _sum:    { bangcoinsAmount: true },
+    orderBy: { _sum: { bangcoinsAmount: 'desc' } },
+  })
+
+  const relatedIds = [...new Set(summaryRaw.map(r => r.relatedUserId).filter(Boolean))] as string[]
+  const relatedUsers = await prisma.user.findMany({
+    where:  { id: { in: relatedIds } },
+    select: { id: true, username: true, displayName: true, avatarKey: true },
+  })
+  type RelatedUser = typeof relatedUsers[number]
+  const userMap = Object.fromEntries(relatedUsers.map(u => [u.id, u]))
+
+  const creatorMap: Record<string, { user: RelatedUser; message: number; subscription: number; call: number; tip: number; contentUnlock: number; total: number }> = {}
+  for (const row of summaryRaw) {
+    if (!row.relatedUserId) continue
+    const uid = row.relatedUserId
+    const user = userMap[uid]
+    if (!user) continue
+    let creator = creatorMap[uid]
+    if (!creator) {
+      creator = { user, message: 0, subscription: 0, call: 0, tip: 0, contentUnlock: 0, total: 0 }
+      creatorMap[uid] = creator
+    }
+    const coins = row._sum.bangcoinsAmount ?? 0
+    if (row.type === 'MESSAGE')        creator.message       += coins
+    if (row.type === 'SUBSCRIPTION')   creator.subscription  += coins
+    if (row.type === 'CALL')           creator.call           += coins
+    if (row.type === 'TIP')            creator.tip            += coins
+    if (row.type === 'CONTENT_UNLOCK') creator.contentUnlock += coins
+    creator.total += coins
+  }
+  const creatorSummary = Object.values(creatorMap).sort((a, b) => b.total - a.total)
+
+  return { items, meta: { page, perPage, total }, creatorSummary }
 }

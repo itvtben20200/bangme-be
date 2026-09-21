@@ -52,7 +52,6 @@ enum TransactionStatus {
 enum PayoutMethod {
   PAYPAL
   BANK_TRANSFER
-  CRYPTO
 }
 
 enum PayoutStatus {
@@ -60,6 +59,12 @@ enum PayoutStatus {
   APPROVED
   PROCESSING
   PAID
+  REJECTED
+}
+
+enum CreatorApplicationStatus {
+  PENDING
+  APPROVED
   REJECTED
 }
 
@@ -89,6 +94,7 @@ enum NotificationType {
   NEW_LIKE
   NEW_MESSAGE
   PAYOUT_SENT
+  CONTENT_UNLOCK
   SYSTEM
 }
 
@@ -96,6 +102,7 @@ enum NotificationType {
 
 model User {
   id            String    @id @default(cuid())
+  agoraUid      Int       @unique @default(autoincrement())
   email         String    @unique
   username      String    @unique
   displayName   String?
@@ -103,6 +110,8 @@ model User {
   avatarKey     String?
   bannerKey     String?
   bio           String?   @db.Text
+  gender        String?
+  dateOfBirth   DateTime?
   role          Role      @default(user)
   isVerified    Boolean   @default(false)
   isBanned      Boolean   @default(false)
@@ -124,11 +133,13 @@ model User {
   subscribers         Subscription[]      @relation("SubscribedCreator")
   follows             Follow[]            @relation("FollowerUser")
   followers           Follow[]            @relation("FollowedUser")
-  transactions        Transaction[]
+  transactions        Transaction[]  @relation("TransactionUser")
+  relatedTransactions Transaction[]  @relation("TransactionRelatedUser")
   payouts             Payout[]
   reports             Report[]            @relation("ReportedByUser")
   reportedUser        Report[]            @relation("ReportedUser")
   comments            Comment[]
+  commentLikes        CommentLike[]
   postLikes           PostLike[]
   liveStreams         LiveStream[]
   liveViewers         LiveViewer[]
@@ -136,6 +147,12 @@ model User {
   receivedCalls       Call[]              @relation("CallParticipant2")
   passwordResetTokens       PasswordResetToken[]
   emailVerificationTokens   EmailVerificationToken[]
+  preferences               UserPreferences?
+  postUnlocks               PostUnlock[]
+  supportTickets            SupportTicket[]
+  stories                   Story[]
+  storyViews                StoryView[]
+  creatorApplication        CreatorApplication?
 
   @@index([email])
   @@index([username])
@@ -184,6 +201,7 @@ model Wallet {
 
 model CreatorProfile {
   userId                String       @id
+  isVerified            Boolean      @default(false)
   monthlySubPrice       Float        @default(9.99)
   messagePrice          Float        @default(2)  // BangCoins
   audioCallPricePerMin  Float        @default(8)  // BangCoins/min
@@ -216,9 +234,10 @@ model Post {
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
 
-  creator  User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  creator  User        @relation(fields: [creatorId], references: [id], onDelete: Cascade)
   likes    PostLike[]
   comments Comment[]
+  unlocks  PostUnlock[]
 
   @@index([creatorId, createdAt(sort: Desc)])
   @@index([visibility])
@@ -236,16 +255,33 @@ model PostLike {
 }
 
 model Comment {
-  id        String   @id @default(cuid())
-  postId    String
-  userId    String
-  body      String   @db.Text
-  createdAt DateTime @default(now())
+  id         String   @id @default(cuid())
+  postId     String
+  userId     String
+  parentId   String?
+  body       String   @db.Text
+  likesCount Int      @default(0)
+  createdAt  DateTime @default(now())
 
-  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post    Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent  Comment?      @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies Comment[]     @relation("CommentReplies")
+  likes   CommentLike[]
 
   @@index([postId, createdAt(sort: Desc)])
+  @@index([parentId])
+}
+
+model CommentLike {
+  commentId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  comment Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
 }
 
 // ─── Messaging ───────────────────────────────────────────────────────────────
@@ -301,12 +337,13 @@ model Follow {
 }
 
 model Subscription {
-  id          String    @id @default(cuid())
-  subscriberId String
-  creatorId    String
-  price        Float
-  expiresAt    DateTime
-  stripeSubId  String?
+  id            String    @id @default(cuid())
+  subscriberId  String
+  creatorId     String
+  price         Float
+  expiresAt     DateTime
+  stripeSubId   String?
+  paymentMethod String    @default("stripe") // "stripe" | "coins"
 
   subscriber User @relation("SubscriberUser",   fields: [subscriberId], references: [id], onDelete: Cascade)
   creator    User @relation("SubscribedCreator", fields: [creatorId],   references: [id], onDelete: Cascade)
@@ -335,6 +372,7 @@ model Tip {
 model Transaction {
   id               String            @id @default(cuid())
   userId           String
+  relatedUserId    String?           // counterparty: payer for creators, creator for subscribers
   type             TransactionType
   bangcoinsAmount  Float
   usdAmount        Float
@@ -346,9 +384,11 @@ model Transaction {
   note             String?
   createdAt        DateTime          @default(now())
 
-  user User @relation(fields: [userId], references: [id])
+  user        User  @relation("TransactionUser",        fields: [userId],        references: [id])
+  relatedUser User? @relation("TransactionRelatedUser", fields: [relatedUserId], references: [id])
 
   @@index([userId, createdAt(sort: Desc)])
+  @@index([relatedUserId, createdAt(sort: Desc)])
   @@index([type, status])
 }
 
@@ -432,6 +472,7 @@ model Notification {
   actorId    String?
   type       NotificationType
   body       String?
+  refId      String?          // postId / commentId / userId depending on type
   isRead     Boolean          @default(false)
   createdAt  DateTime         @default(now())
 
@@ -457,6 +498,154 @@ model Report {
 
   reportedBy User  @relation("ReportedByUser", fields: [reportedById], references: [id])
   targetUser User? @relation("ReportedUser",   fields: [targetUserId], references: [id])
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+// ─── Post Unlock ─────────────────────────────────────────────────────────────
+// Tracks one-time BangCoin payments to unlock individual paid posts
+
+model PostUnlock {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([userId])
+}
+
+// ─── User Preferences ────────────────────────────────────────────────────────
+
+model UserPreferences {
+  userId              String     @id
+  privateAccount      Boolean    @default(false)
+  showOnlineStatus    Boolean    @default(true)
+  allowMessages       Boolean    @default(true)
+  allowComments       Boolean    @default(true)
+  ghostMode           Boolean    @default(false)
+  defaultVisibility   Visibility @default(PUBLIC)
+  notifNewFollowers   Boolean    @default(true)
+  notifLikesComments  Boolean    @default(true)
+  notifMessages       Boolean    @default(true)
+  notifLiveStreams     Boolean    @default(true)
+  notifEmailDigest    Boolean    @default(false)
+  notifSecurityAlerts Boolean    @default(true)
+  updatedAt           DateTime   @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ─── Story ───────────────────────────────────────────────────────────────────
+
+model Story {
+  id        String    @id @default(cuid())
+  userId    String
+  mediaKey  String
+  mediaType MediaType
+  caption   String?   @db.Text
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+
+  user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  views StoryView[]
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+model StoryView {
+  storyId  String
+  viewerId String
+  viewedAt DateTime @default(now())
+
+  story  Story @relation(fields: [storyId],  references: [id], onDelete: Cascade)
+  viewer User  @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@id([storyId, viewerId])
+  @@index([viewerId])
+}
+
+// ─── Platform Settings (singleton) ───────────────────────────────────────────
+// Always upsert with id = "singleton" to keep exactly one row.
+
+model PlatformSettings {
+  id                   String   @id @default("singleton")
+  platformFeePercent   Float    @default(20)
+  processingFeePercent Float    @default(2.9)
+  minPayoutUsd         Float    @default(50)
+  maxPostSizeMb        Int      @default(500)
+  maxAvatarSizeMb      Int      @default(5)
+  maxBioLength         Int      @default(500)
+  supportEmail         String   @default("support@bangme.app")
+  maintenanceMode      Boolean  @default(false)
+  registrationsOpen    Boolean  @default(true)
+  creatorApplyOpen     Boolean  @default(true)
+  liveEnabled          Boolean  @default(true)
+  payoutsEnabled       Boolean  @default(true)
+  updatedAt            DateTime @updatedAt
+}
+
+// ─── Creator Application ────────────────────────────────────────────────────
+
+model CreatorApplication {
+  id          String                    @id @default(cuid())
+  userId      String                    @unique
+  status      CreatorApplicationStatus  @default(PENDING)
+  note        String?                   @db.Text  // applicant's optional note
+  adminNote   String?                   @db.Text  // rejection reason
+  reviewedBy  String?                             // admin userId
+  reviewedAt  DateTime?
+  createdAt   DateTime                  @default(now())
+  updatedAt   DateTime                  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+// ─── Marketing Prelaunch Signup ─────────────────────────────────────────────
+
+model PrelaunchCreatorSignup {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  username     String
+  passwordHash String
+  passwordSalt String
+  firstName    String
+  lastName     String
+  street       String
+  postalCode   String
+  city         String
+  country      String
+  source       String   @default("for-creators")
+  status       String   @default("NEW")
+  notes        String?  @db.Text
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([username])
+  @@index([createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+}
+
+// ─── Support Ticket ───────────────────────────────────────────────────────────
+
+model SupportTicket {
+  id          String   @id @default(cuid())
+  userId      String?
+  issueType   String
+  priority    String
+  subject     String
+  description String   @db.Text
+  email       String
+  status      String   @default("OPEN")
+  reportId    String   @unique
+  createdAt   DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt(sort: Desc)])
 }

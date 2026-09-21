@@ -6,3 +6,5 @@ dist/
 prisma/migrations/*.sql
 coverage/
 .nyc_output/
+uploads/
+temp/

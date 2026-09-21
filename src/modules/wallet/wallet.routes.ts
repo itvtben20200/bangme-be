@@ -45,4 +45,24 @@ router.get('/transactions', async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
+// GET /api/wallet/creator-earnings — creator sees who paid them & how much per type
+router.get('/creator-earnings', authorize('creator'), async (req, res, next) => {
+  try {
+    const page    = Number(req.query.page)    || 1
+    const perPage = Number(req.query.perPage) || 20
+    const data = await svc.getCreatorEarnings(req.user!.sub!, page, perPage)
+    res.json({ success: true, ...data })
+  } catch (err) { next(err) }
+})
+
+// GET /api/wallet/subscriber-spending — user sees how much they spent per creator
+router.get('/subscriber-spending', async (req, res, next) => {
+  try {
+    const page    = Number(req.query.page)    || 1
+    const perPage = Number(req.query.perPage) || 20
+    const data = await svc.getSubscriberSpending(req.user!.sub!, page, perPage)
+    res.json({ success: true, ...data })
+  } catch (err) { next(err) }
+})
+
 export default router

@@ -9,18 +9,22 @@ import type { RegisterInput, LoginInput, ForgotPasswordInput, ResetPasswordInput
 
 const resend = new Resend(env.RESEND_API_KEY)
 
+// In production (cross-domain Vercel ↔ Render), cookies must be sameSite:'none'+secure:true.
+// In development (same-origin localhost), use 'strict' so cookies work without HTTPS.
+const IS_PROD = process.env.NODE_ENV === 'production'
+
 const REFRESH_COOKIE_OPTS = {
   httpOnly: true,
-  secure:   process.env.NODE_ENV === 'production',
-  sameSite: 'strict' as const,
+  secure:   IS_PROD,
+  sameSite: (IS_PROD ? 'none' : 'strict') as 'none' | 'strict',
   maxAge:   7 * 24 * 60 * 60 * 1000, // 7 days
   path:     '/',
 }
 
 const ACCESS_COOKIE_OPTS = {
   httpOnly: true,
-  secure:   process.env.NODE_ENV === 'production',
-  sameSite: 'strict' as const,
+  secure:   IS_PROD,
+  sameSite: (IS_PROD ? 'none' : 'strict') as 'none' | 'strict',
   maxAge:   24 * 60 * 60 * 1000, // 1 day
   path:     '/',
 }
@@ -34,7 +38,7 @@ export async function registerUser(data: RegisterInput) {
   }
 
   // Determine final role
-  let finalRole: 'user' | 'creator' | 'admin' = data.role ?? 'user'
+  let finalRole: 'user' | 'admin' = data.role ?? 'user'
   if (data.adminSecret) {
     if (!env.ADMIN_SECRET || env.ADMIN_SECRET === '' || data.adminSecret !== env.ADMIN_SECRET) {
       throw new AppError(403, 'Invalid admin secret')
@@ -51,8 +55,8 @@ export async function registerUser(data: RegisterInput) {
       displayName:  data.displayName ?? data.username,
       passwordHash,
       role:         finalRole,
+      dateOfBirth:  new Date(data.dateOfBirth),
       wallet:       { create: { balance: 0 } },
-      ...(finalRole === 'creator' ? { creatorProfile: { create: {} } } : {}),
     },
     select: { id: true, email: true, username: true },
   })

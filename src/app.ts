@@ -20,6 +20,11 @@ import liveRoutes         from '@/modules/live/live.routes'
 import adminRoutes        from '@/modules/admin/admin.routes'
 import webhookRoutes       from '@/modules/payments/webhook.routes'
 import subscriptionRoutes  from '@/modules/payments/subscription.routes'
+import preferencesRoutes   from '@/modules/users/preferences.routes'
+import supportRoutes       from '@/modules/support/support.routes'
+import callRoutes          from '@/modules/calls/call.routes'
+import storyRoutes         from '@/modules/stories/story.routes'
+import marketingRoutes     from '@/modules/marketing/marketing.routes'
 
 // ─── Stripe webhook needs raw body — mount BEFORE json() ─────────────────────
 const app: Application = express()
@@ -74,8 +79,18 @@ app.use('/api/notifications', notificationRoutes)
 app.use('/api/live',          liveRoutes)
 app.use('/api/admin',         adminRoutes)
 app.use('/api/payments',      subscriptionRoutes)
+app.use('/api/preferences',   preferencesRoutes)
+app.use('/api/support',       supportRoutes)
+app.use('/api/calls',         callRoutes)
+app.use('/api/stories',       storyRoutes)
+app.use('/api/marketing',     marketingRoutes)
 
 // ─── Health check ─────────────────────────────────────────────────────────────
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', env: env.NODE_ENV })
+})
+
+// Keep old path for backward compat
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', env: env.NODE_ENV })
 })

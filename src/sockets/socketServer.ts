@@ -20,16 +20,17 @@ export function isUserOnline(userId: string) {
 }
 
 export function initSocketServer(httpServer: HttpServer) {
-  io = new SocketServer(httpServer, {
+  const socketIo = new SocketServer(httpServer, {
     cors: { origin: env.CORS_ORIGIN, credentials: true },
     path: '/socket.io',
   })
+  io = socketIo
 
   // ─── Redis adapter for multi-instance scaling (optional) ─────────────────
   if (env.REDIS_URL) {
     const pubClient = new Redis(env.REDIS_URL)
     const subClient = pubClient.duplicate()
-    io.adapter(createAdapter(pubClient, subClient))
+    socketIo.adapter(createAdapter(pubClient, subClient))
     pubClient.on('connect', () => logger.info('Socket.io Redis adapter connected'))
     pubClient.on('error',   (err) => logger.error(err, 'Redis adapter error'))
   } else {
@@ -37,7 +38,7 @@ export function initSocketServer(httpServer: HttpServer) {
   }
 
   // ─── JWT Auth middleware ──────────────────────────────────────────────────
-  io.use(async (socket, next) => {
+  socketIo.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth.token as string | undefined
       if (!token) throw new Error('No token')
@@ -50,13 +51,13 @@ export function initSocketServer(httpServer: HttpServer) {
   })
 
   // ─── Connection handling ──────────────────────────────────────────────────
-  io.on('connection', (socket) => {
+  socketIo.on('connection', (socket) => {
     const { sub: userId, role } = socket.data.user
     logger.debug({ userId, role }, 'Socket connected')
 
     // Track online status
     onlineUsers.add(userId)
-    io.emit('user:online', { userId })
+    socketIo.emit('user:online', { userId })
 
     // Join personal room for targeted notifications
     socket.join(`user:${userId}`)
@@ -86,7 +87,7 @@ export function initSocketServer(httpServer: HttpServer) {
 
     // ── Live stream ───────────────────────────────────────────────────────────
     socket.on('live:tip', (payload: { streamId: string; amount: number; message?: string }) => {
-      io.to(`live:${payload.streamId}`).emit('live:tip', {
+      socketIo.to(`live:${payload.streamId}`).emit('live:tip', {
         senderId: userId,
         amount:   payload.amount,
         message:  payload.message,
@@ -103,14 +104,53 @@ export function initSocketServer(httpServer: HttpServer) {
       socket.leave(`live:${streamId}`)
       socket.to(`live:${streamId}`).emit('live:viewer_left', { userId })
     })
-  onlineUsers.delete(userId)
-      io.emit('user:offline', { userId })
-    
+
+    // ── 1:1 Calls ─────────────────────────────────────────────────────────────
+    socket.on('call:invite', (payload: {
+      targetUserId:   string
+      callerUsername: string
+      conversationId: string
+      callType:       'audio' | 'video'
+      channel:        string
+    }) => {
+      socketIo.to(`user:${payload.targetUserId}`).emit('call:incoming', {
+        callerId:       userId,
+        callerUsername: payload.callerUsername,
+        conversationId: payload.conversationId,
+        callType:       payload.callType,
+        channel:        payload.channel,
+      })
+    })
+
+    socket.on('call:accept', (payload: { callerId: string; conversationId: string }) => {
+      socketIo.to(`user:${payload.callerId}`).emit('call:accepted', {
+        acceptedBy:     userId,
+        conversationId: payload.conversationId,
+      })
+    })
+
+    socket.on('call:reject', (payload: { callerId: string }) => {
+      socketIo.to(`user:${payload.callerId}`).emit('call:rejected', { rejectedBy: userId })
+    })
+
+    socket.on('call:end', (payload: { targetUserId: string; conversationId: string }) => {
+      socketIo.to(`user:${payload.targetUserId}`).emit('call:ended', {
+        endedBy:        userId,
+        conversationId: payload.conversationId,
+      })
+    })
+
+    socket.on('call:busy', (payload: { callerId: string }) => {
+      socketIo.to(`user:${payload.callerId}`).emit('call:busy', { userId })
+    })
+
     // ── Disconnect ────────────────────────────────────────────────────────────
     socket.on('disconnect', (reason) => {
+      onlineUsers.delete(userId)
+      socketIo.emit('user:offline', { userId })
       logger.debug({ userId, reason }, 'Socket disconnected')
     })
   })
 
-  return io
+  return socketIo
 }

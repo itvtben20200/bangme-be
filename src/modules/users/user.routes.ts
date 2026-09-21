@@ -30,6 +30,7 @@ router.get('/me', async (req, res, next) => {
           select: {
             monthlySubPrice: true, messagePrice: true,
             totalEarningsUsd: true, isLive: true,
+            paypalEmail: true, preferredPayoutMethod: true,
           },
         },
         _count: { select: { followers: true, follows: true, posts: true, subscribers: true } },
@@ -42,16 +43,21 @@ router.get('/me', async (req, res, next) => {
 // PATCH /api/users/me — update own profile
 router.patch('/me', async (req, res, next) => {
   try {
-    const { displayName, bio } = req.body as { displayName?: string; bio?: string }
+    const { displayName, bio, gender, dateOfBirth } = req.body as {
+      displayName?: string; bio?: string; gender?: string; dateOfBirth?: string
+    }
     const user = await prisma.user.update({
       where: { id: req.user!.sub! },
       data:  {
-        ...(displayName !== undefined ? { displayName } : {}),
-        ...(bio         !== undefined ? { bio }         : {}),
+        ...(displayName   !== undefined ? { displayName }                   : {}),
+        ...(bio           !== undefined ? { bio }                           : {}),
+        ...(gender        !== undefined ? { gender }                        : {}),
+        ...(dateOfBirth   !== undefined ? { dateOfBirth: new Date(dateOfBirth) } : {}),
       },
       select: {
         id: true, username: true, email: true, displayName: true,
         bio: true, avatarKey: true, role: true, isVerified: true,
+        gender: true, dateOfBirth: true,
       },
     })
     res.json({ success: true, data: user })
@@ -110,9 +116,129 @@ router.post('/me/banner', upload.single('banner'), async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
+// GET /api/users/me/followers — list users who follow the current user
+router.get('/me/followers', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const rows = await prisma.follow.findMany({
+      where:   { followingId: userId },
+      orderBy: { createdAt: 'desc' },
+      select:  {
+        createdAt: true,
+        follower: {
+          select: {
+            id: true, username: true, displayName: true,
+            avatarKey: true, isVerified: true, role: true,
+          },
+        },
+      },
+    })
+    res.json({ success: true, data: rows.map(r => ({ ...r.follower, followedAt: r.createdAt })) })
+  } catch (err) { next(err) }
+})
+
+// GET /api/users/me/following — list users the current user follows
+router.get('/me/following', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const rows = await prisma.follow.findMany({
+      where:   { followerId: userId },
+      orderBy: { createdAt: 'desc' },
+      select:  {
+        createdAt: true,
+        following: {
+          select: {
+            id: true, username: true, displayName: true,
+            avatarKey: true, isVerified: true, role: true,
+          },
+        },
+      },
+    })
+    res.json({ success: true, data: rows.map(r => ({ ...r.following, followedAt: r.createdAt })) })
+  } catch (err) { next(err) }
+})
+
+// GET /api/users/me/subscribers — list users subscribed to the current user
+router.get('/me/subscribers', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const rows = await prisma.subscription.findMany({
+      where:   { creatorId: userId },
+      orderBy: { createdAt: 'desc' },
+      select:  {
+        createdAt: true,
+        expiresAt: true,
+        price:     true,
+        subscriber: {
+          select: {
+            id: true, username: true, displayName: true,
+            avatarKey: true, isVerified: true, role: true,
+          },
+        },
+      },
+    })
+    res.json({
+      success: true,
+      data: rows.map(r => ({
+        ...r.subscriber,
+        subscribedAt: r.createdAt,
+        expiresAt:    r.expiresAt,
+        price:        r.price,
+      })),
+    })
+  } catch (err) { next(err) }
+})
+
+// POST /api/users/:username/follow — follow a user
+router.post('/:username/follow', async (req, res, next) => {
+  try {
+    const followerId  = req.user!.sub!
+    const target = await prisma.user.findUniqueOrThrow({
+      where:  { username: req.params.username },
+      select: { id: true },
+    })
+    if (followerId === target.id) {
+      res.status(400).json({ success: false, message: 'You cannot follow yourself' })
+      return
+    }
+    await prisma.follow.upsert({
+      where:  { followerId_followingId: { followerId, followingId: target.id } },
+      create: { followerId, followingId: target.id },
+      update: {},
+    })
+    // Fire-and-forget notification
+    prisma.notification.create({
+      data: {
+        userId:  target.id,
+        actorId: followerId,
+        type:    'NEW_FOLLOWER',
+        body:    'started following you.',
+        refId:   followerId,
+      },
+    }).catch(() => {})
+    res.json({ success: true, data: { following: true } })
+  } catch (err) { next(err) }
+})
+
+// DELETE /api/users/:username/follow — unfollow a user
+router.delete('/:username/follow', async (req, res, next) => {
+  try {
+    const followerId = req.user!.sub!
+    const target = await prisma.user.findUniqueOrThrow({
+      where:  { username: req.params.username },
+      select: { id: true },
+    })
+    await prisma.follow.deleteMany({
+      where: { followerId, followingId: target.id },
+    })
+    res.json({ success: true, data: { following: false } })
+  } catch (err) { next(err) }
+})
+
 // GET /api/users/:username — public profile
 router.get('/:username', async (req, res, next) => {
   try {
+    const viewerId = req.user?.sub ?? null
     const user = await prisma.user.findUniqueOrThrow({
       where:  { username: req.params.username },
       select: {
@@ -120,10 +246,18 @@ router.get('/:username', async (req, res, next) => {
         avatarKey: true, bannerKey: true, bio: true,
         role: true, isVerified: true, createdAt: true,
         creatorProfile: { select: { monthlySubPrice: true, isLive: true } },
-        _count: { select: { followers: true, follows: true, posts: true } },
+        _count: { select: { followers: true, subscribers: true, posts: true } },
       },
     })
-    res.json({ success: true, data: user })
+    let isFollowing = false
+    if (viewerId && viewerId !== user.id) {
+      const follow = await prisma.follow.findUnique({
+        where: { followerId_followingId: { followerId: viewerId, followingId: user.id } },
+        select: { followerId: true },
+      })
+      isFollowing = !!follow
+    }
+    res.json({ success: true, data: { ...user, isFollowing } })
   } catch (err) { next(err) }
 })
 
