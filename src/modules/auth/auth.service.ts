@@ -4,7 +4,7 @@ import { Resend }                      from 'resend'
 import { prisma }                      from '@/lib/prisma'
 import { signAccessToken, signRefreshToken, verifyRefreshToken } from '@/lib/jwt'
 import { AppError }                    from '@/middleware/errorHandler'
-import { env }                         from '@/config/env'
+import { env, APP_URL }                from '@/config/env'
 import type { RegisterInput, LoginInput, ForgotPasswordInput, ResetPasswordInput } from './auth.schema'
 
 const resend = new Resend(env.RESEND_API_KEY)
@@ -147,7 +147,7 @@ export async function forgotPassword(data: ForgotPasswordInput) {
     data: { userId: user.id, tokenHash, expiresAt },
   })
 
-  const resetUrl = `${env.CORS_ORIGIN}/reset-password?token=${rawToken}`
+  const resetUrl = `${APP_URL}/reset-password?token=${rawToken}`
 
   if (env.NODE_ENV !== 'production') {
     console.log(`\n✉️  [DEV] Password reset for ${user.email}\n   ➜ ${resetUrl}\n`)
@@ -239,7 +239,7 @@ async function sendVerificationEmail(userId: string, email: string, username: st
     data: { userId, tokenHash, expiresAt },
   })
 
-  const verifyUrl = `${env.CORS_ORIGIN}/verify-email?token=${rawToken}`
+  const verifyUrl = `${APP_URL}/verify-email?token=${rawToken}`
 
   if (env.NODE_ENV !== 'production') {
     console.log(`\n✉️  [DEV] Email verification for ${email}\n   ➜ ${verifyUrl}\n`)

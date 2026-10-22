@@ -46,3 +46,6 @@ if (!parsed.success) {
 
 export const env = parsed.data
 export type Env  = typeof env
+
+// CORS_ORIGIN may be a comma-separated list; links (verify-email, reset-password) need one base URL.
+export const APP_URL = env.CORS_ORIGIN.split(',')[0].trim()

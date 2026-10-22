@@ -1,8 +1,10 @@
 import { Router }                from 'express'
 import multer                   from 'multer'
+import bcrypt                   from 'bcryptjs'
 import { authenticate }         from '@/middleware/authenticate'
 import { prisma }               from '@/lib/prisma'
 import { uploadToS3, deleteFromS3 } from '@/lib/s3'
+import { AppError }             from '@/middleware/errorHandler'
 
 const router = Router()
 router.use(authenticate)
@@ -61,6 +63,56 @@ router.patch('/me', async (req, res, next) => {
       },
     })
     res.json({ success: true, data: user })
+  } catch (err) { next(err) }
+})
+
+// DELETE /api/users/me — soft-delete own account (GDPR deletion request)
+router.delete('/me', async (req, res, next) => {
+  try {
+    const userId = req.user!.sub!
+    const { password } = req.body as { password?: string }
+
+    const user = await prisma.user.findUniqueOrThrow({
+      where:  { id: userId },
+      select: { passwordHash: true, avatarKey: true, bannerKey: true },
+    })
+
+    if (user.passwordHash) {
+      if (!password) {
+        res.status(400).json({ success: false, message: 'Password is required to delete your account' })
+        return
+      }
+      const valid = await bcrypt.compare(password, user.passwordHash)
+      if (!valid) throw new AppError(401, 'Incorrect password')
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        deletedAt:    new Date(),
+        email:        `deleted_${userId}@bangme.deleted`,
+        username:     `deleted_user_${userId}`,
+        displayName:  'Deleted User',
+        passwordHash: null,
+        bio:          null,
+        avatarKey:    null,
+        bannerKey:    null,
+      },
+    })
+
+    await Promise.all([
+      prisma.passwordResetToken.deleteMany({ where: { userId } }),
+      prisma.emailVerificationToken.deleteMany({ where: { userId } }),
+      user.avatarKey ? deleteFromS3(user.avatarKey, 'avatars', userId).catch(() => {}) : Promise.resolve(),
+      user.bannerKey ? deleteFromS3(user.bannerKey, 'banners', userId).catch(() => {}) : Promise.resolve(),
+    ])
+
+    const IS_PROD = process.env.NODE_ENV === 'production'
+    const clearOpts = { path: '/', secure: IS_PROD, sameSite: (IS_PROD ? 'none' : 'strict') as 'none' | 'strict' }
+    res.clearCookie('bangme_refresh', clearOpts)
+    res.clearCookie('bangme_access',  clearOpts)
+
+    res.json({ success: true, message: 'Account deleted' })
   } catch (err) { next(err) }
 })
 
